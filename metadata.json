@@ -1,0 +1,6 @@
+{
+  "name": "Arostoo Mart",
+  "description": "Arostoo Mart (আরস্তু মার্ট) — Multi-category retail storefront featuring Winter Fashion, Organic Dates & Nuts, Smart Electronics, and Combo Offers with Cash on Delivery.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
