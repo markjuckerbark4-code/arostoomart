@@ -28,6 +28,105 @@
   font-variant-numeric: tabular-nums;
 }
 
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@keyframes vanDrive {
+  0% {
+    transform: translateX(-110%);
+  }
+  55% {
+    transform: translateX(0%);
+  }
+  80% {
+    transform: translateX(12%);
+  }
+  100% {
+    transform: translateX(125%);
+  }
+}
+
+@keyframes roadDash {
+  0% {
+    background-position: 0 0;
+  }
+  100% {
+    background-position: -80px 0;
+  }
+}
+
+@keyframes vanBounce {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-3px);
+  }
+}
+
+@keyframes toastIn {
+  0% {
+    opacity: 0;
+    transform: translateY(14px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-van-drive {
+  animation: vanDrive 2.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-van-bounce {
+  animation: vanBounce 0.32s ease-in-out infinite;
+}
+
+.animate-road-dash {
+  background-image: repeating-linear-gradient(
+    90deg,
+    #cbd5e1 0px,
+    #cbd5e1 28px,
+    transparent 28px,
+    transparent 52px
+  );
+  background-size: 80px 4px;
+  animation: roadDash 0.45s linear infinite;
+}
+
+.animate-toast-in {
+  animation: toastIn 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  .print-area,
+  .print-area * {
+    visibility: visible;
+  }
+  .print-area {
+    position: fixed;
+    left: 0;
+    top: 0;
+    width: 100%;
+    padding: 16px;
+    background: #ffffff !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

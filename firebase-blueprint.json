@@ -1,0 +1,207 @@
+{
+  "entities": {
+    "Product": {
+      "title": "Product",
+      "description": "Storefront catalog product with bilingual title, gallery images, variants, pricing, stock, and merchandising badges.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slug": { "type": "string", "maxLength": 160, "pattern": "^[a-z0-9\\-]+$" },
+        "sku": { "type": "string", "maxLength": 64 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "titleBn": { "type": "string", "maxLength": 200 },
+        "brand": { "type": "string", "maxLength": 80 },
+        "category": { "type": "string", "maxLength": 80 },
+        "price": { "type": "number" },
+        "discountPrice": { "type": "number" },
+        "unit": { "type": "string", "maxLength": 40 },
+        "image": { "type": "string", "maxLength": 1000 },
+        "images": { "type": "array" },
+        "variants": { "type": "array" },
+        "subtitle": { "type": "string", "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 3000 },
+        "origin": { "type": "string", "maxLength": 120 },
+        "storageInfo": { "type": "string", "maxLength": 1000 },
+        "specs": { "type": "array" },
+        "tags": { "type": "array" },
+        "rating": { "type": "number" },
+        "reviewCount": { "type": "number" },
+        "stock": { "type": "number" },
+        "lowStockThreshold": { "type": "number" },
+        "badges": { "type": "array" },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "slug", "title", "category", "price", "image", "description", "stock", "createdAt"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Product category with English/Bangla names, slug, image, and display order.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "nameBn": { "type": "string", "maxLength": 120 },
+        "slug": { "type": "string", "maxLength": 100, "pattern": "^[a-z0-9\\-]+$" },
+        "image": { "type": "string", "maxLength": 1000 },
+        "order": { "type": "number" }
+      },
+      "required": ["id", "name", "slug", "order"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer order record with PII restricted to admin or owning customer.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderNumber": { "type": "string", "maxLength": 64 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "phone": { "type": "string", "minLength": 10, "maxLength": 20 },
+        "address": { "type": "string", "minLength": 5, "maxLength": 500 },
+        "note": { "type": "string", "maxLength": 500 },
+        "deliveryZone": { "type": "string", "enum": ["inside_dhaka", "outside_dhaka"] },
+        "deliveryCharge": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["cod", "bkash_nagad"] },
+        "couponCode": { "type": "string", "maxLength": 40 },
+        "discountAmount": { "type": "number" },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "total": { "type": "number" },
+        "status": {
+          "type": "string",
+          "enum": ["Pending", "Confirmed", "Processing", "Shipped", "Delivered", "Cancelled"]
+        },
+        "courier": { "type": "string", "enum": ["", "Steadfast", "Pathao", "RedX", "Sundarban"] },
+        "trackingId": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "orderNumber", "customerName", "phone", "address", "deliveryZone", "deliveryCharge", "paymentMethod", "items", "subtotal", "total", "status", "createdAt"]
+    },
+    "OrderTracking": {
+      "title": "OrderTracking",
+      "description": "Public non-PII tracking projection for live customer order status lookup.",
+      "type": "object",
+      "properties": {
+        "orderNumber": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "status": {
+          "type": "string",
+          "enum": ["Pending", "Confirmed", "Processing", "Shipped", "Delivered", "Cancelled"]
+        },
+        "courier": { "type": "string", "maxLength": 40 },
+        "trackingId": { "type": "string", "maxLength": 80 },
+        "deliveryZone": { "type": "string", "enum": ["inside_dhaka", "outside_dhaka"] },
+        "itemCount": { "type": "number" },
+        "total": { "type": "number" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["orderNumber", "status", "deliveryZone", "itemCount", "total", "createdAt", "updatedAt"]
+    },
+    "Coupon": {
+      "title": "Coupon",
+      "description": "Promotional voucher or coupon supporting fixed or percentage discounts.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "type": { "type": "string", "enum": ["percent", "fixed"] },
+        "value": { "type": "number" },
+        "minOrder": { "type": "number" },
+        "active": { "type": "boolean" },
+        "description": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "code", "type", "value", "active", "createdAt"]
+    },
+    "StoreSettings": {
+      "title": "StoreSettings",
+      "description": "Public store branding, contact details, delivery charges, and announcement settings.",
+      "type": "object",
+      "properties": {
+        "storeName": { "type": "string", "maxLength": 120 },
+        "storeNameBn": { "type": "string", "maxLength": 120 },
+        "tagline": { "type": "string", "maxLength": 200 },
+        "hotline": { "type": "string", "maxLength": 40 },
+        "whatsapp": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 120 },
+        "address": { "type": "string", "maxLength": 300 },
+        "announcementEnabled": { "type": "boolean" },
+        "announcementText": { "type": "string", "maxLength": 260 },
+        "insideDhakaCharge": { "type": "number" },
+        "outsideDhakaCharge": { "type": "number" },
+        "insideDhakaEta": { "type": "string", "maxLength": 80 },
+        "outsideDhakaEta": { "type": "string", "maxLength": 80 },
+        "freeDeliveryThreshold": { "type": "number" },
+        "aboutUs": { "type": "string", "maxLength": 2000 },
+        "smsEnabled": { "type": "boolean" },
+        "smsSenderId": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["storeName", "hotline", "whatsapp", "insideDhakaCharge", "outsideDhakaCharge", "freeDeliveryThreshold"]
+    },
+    "SmsLog": {
+      "title": "SmsLog",
+      "description": "Admin-only SMS dispatch audit log.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "phone": { "type": "string", "maxLength": 24 },
+        "orderNumber": { "type": "string", "maxLength": 64 },
+        "message": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["sent", "simulated", "failed"] },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "phone", "message", "status", "createdAt"]
+    },
+    "AdminSecurity": {
+      "title": "AdminSecurity",
+      "description": "Private admin credential hash synced to Firestore (admin-only access).",
+      "type": "object",
+      "properties": {
+        "passwordHash": { "type": "string", "maxLength": 200 },
+        "salt": { "type": "string", "maxLength": 100 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["passwordHash", "salt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Public storefront catalog; writable only by admins."
+    },
+    "/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Public category tree; writable only by admins."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Customer orders containing PII; public create allowed for guest checkout, read/update/delete restricted to admins or order owner."
+    },
+    "/orderTracking/{orderNumber}": {
+      "schema": { "$ref": "#/entities/OrderTracking" },
+      "description": "Non-PII public order tracking projection synced alongside orders."
+    },
+    "/coupons/{couponId}": {
+      "schema": { "$ref": "#/entities/Coupon" },
+      "description": "Promo vouchers and coupons; writable only by admins."
+    },
+    "/storeSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/StoreSettings" },
+      "description": "Storefront configuration; public read, admin write."
+    },
+    "/smsLogs/{logId}": {
+      "schema": { "$ref": "#/entities/SmsLog" },
+      "description": "SMS dispatch logs; admin only."
+    },
+    "/adminSecurity/{configId}": {
+      "schema": { "$ref": "#/entities/AdminSecurity" },
+      "description": "Salted SHA-256 admin password hash; admin only."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminSecurity" },
+      "description": "Explicit admin UID registry for role verification."
+    }
+  }
+}
