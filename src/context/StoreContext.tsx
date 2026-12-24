@@ -63,6 +63,13 @@ const STORAGE_KEYS = {
 const ADMIN_OWNER_EMAIL = 'markjuckerbark4@gmail.com';
 const SYNC_CHANNEL_NAME = 'arostoo_mart_sync_v2';
 
+// Pre-configured salted SHA-256 hash of the store's admin lock password (never stored in plaintext)
+const DEFAULT_ADMIN_SECURITY: AdminSecurityRecord = {
+  salt: 'arostoo_mart_admin_salt_2026',
+  passwordHash: '856bf253b772073cbfa654ec986a9d869e719f41ff1785271103365dbc402679',
+  updatedAt: '2026-12-24T00:00:00.000Z',
+};
+
 interface AdminSecurityRecord {
   passwordHash: string;
   salt: string;
@@ -148,6 +155,7 @@ interface StoreContextValue {
   sendSmsNotification: (phone: string, message: string, orderNumber?: string) => Promise<SmsLog>;
   exportBackupJson: () => string;
   importBackupJson: (jsonText: string) => Promise<{ ok: boolean; error?: string }>;
+  syncLocalToCloud: () => Promise<void>;
 }
 
 const StoreContext = createContext<StoreContextValue | undefined>(undefined);
@@ -181,24 +189,24 @@ function stripUndefined<T extends Record<string, unknown>>(obj: T): Record<strin
 export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [products, setProducts] = useState<Product[]>(() => {
     const stored = readStorage<Product[] | null>(STORAGE_KEYS.PRODUCTS, null);
-    return stored && Array.isArray(stored) && stored.length > 0 ? stored : INITIAL_PRODUCTS;
+    return Array.isArray(stored) ? stored : INITIAL_PRODUCTS;
   });
 
   const [categories, setCategories] = useState<Category[]>(() => {
     const stored = readStorage<Category[] | null>(STORAGE_KEYS.CATEGORIES, null);
-    return stored && Array.isArray(stored) && stored.length > 0
+    return Array.isArray(stored)
       ? [...stored].sort((a, b) => a.order - b.order)
       : INITIAL_CATEGORIES;
   });
 
   const [orders, setOrders] = useState<Order[]>(() => {
     const stored = readStorage<Order[] | null>(STORAGE_KEYS.ORDERS, null);
-    return stored && Array.isArray(stored) ? stored : INITIAL_ORDERS;
+    return Array.isArray(stored) ? stored : INITIAL_ORDERS;
   });
 
   const [coupons, setCoupons] = useState<Coupon[]>(() => {
     const stored = readStorage<Coupon[] | null>(STORAGE_KEYS.COUPONS, null);
-    return stored && Array.isArray(stored) ? stored : INITIAL_COUPONS;
+    return Array.isArray(stored) ? stored : INITIAL_COUPONS;
   });
 
   const [settings, setSettings] = useState<StoreSettings>(() => {
@@ -208,16 +216,18 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const [smsLogs, setSmsLogs] = useState<SmsLog[]>(() => {
     const stored = readStorage<SmsLog[] | null>(STORAGE_KEYS.SMS_LOGS, null);
-    return stored && Array.isArray(stored) ? stored : INITIAL_SMS_LOGS;
+    return Array.isArray(stored) ? stored : INITIAL_SMS_LOGS;
   });
 
   const [cart, setCart] = useState<CartItem[]>(() => readStorage<CartItem[]>(STORAGE_KEYS.CART, []));
   const [wishlist, setWishlist] = useState<string[]>(() =>
     readStorage<string[]>(STORAGE_KEYS.WISHLIST, [])
   );
-  const [adminSecurity, setAdminSecurity] = useState<AdminSecurityRecord | null>(() =>
-    readStorage<AdminSecurityRecord | null>(STORAGE_KEYS.ADMIN_SEC, null)
-  );
+  const [adminSecurity, setAdminSecurity] = useState<AdminSecurityRecord>(() => {
+    const stored = readStorage<AdminSecurityRecord | null>(STORAGE_KEYS.ADMIN_SEC, null);
+    if (stored && stored.passwordHash && stored.salt) return stored;
+    return DEFAULT_ADMIN_SECURITY;
+  });
   const [localCustomer, setLocalCustomer] = useState<CustomerProfile | null>(() =>
     readStorage<CustomerProfile | null>(STORAGE_KEYS.CUSTOMER_LOCAL, null)
   );
@@ -231,6 +241,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const channelRef = useRef<BroadcastChannel | null>(null);
+  const cloudSeedCheckedRef = useRef(false);
+  const ordersInitializedRef = useRef(false);
+  const knownOrderIdsRef = useRef<Set<string>>(new Set());
 
   const isCloudAdmin = Boolean(
     firebaseUser &&
@@ -297,15 +310,33 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       channelRef.current = new BroadcastChannel(SYNC_CHANNEL_NAME);
       channelRef.current.onmessage = (event) => {
         const type = event.data?.type as string | undefined;
-        if (type === 'products') setProducts(readStorage(STORAGE_KEYS.PRODUCTS, INITIAL_PRODUCTS));
-        if (type === 'categories') setCategories(readStorage(STORAGE_KEYS.CATEGORIES, INITIAL_CATEGORIES));
-        if (type === 'orders') setOrders(readStorage(STORAGE_KEYS.ORDERS, INITIAL_ORDERS));
-        if (type === 'coupons') setCoupons(readStorage(STORAGE_KEYS.COUPONS, INITIAL_COUPONS));
-        if (type === 'settings') setSettings(readStorage(STORAGE_KEYS.SETTINGS, DEFAULT_SETTINGS));
-        if (type === 'smsLogs') setSmsLogs(readStorage(STORAGE_KEYS.SMS_LOGS, INITIAL_SMS_LOGS));
+        if (type === 'products') {
+          const next = readStorage<Product[] | null>(STORAGE_KEYS.PRODUCTS, null);
+          if (Array.isArray(next)) setProducts(next);
+        }
+        if (type === 'categories') {
+          const next = readStorage<Category[] | null>(STORAGE_KEYS.CATEGORIES, null);
+          if (Array.isArray(next)) setCategories([...next].sort((a, b) => a.order - b.order));
+        }
+        if (type === 'orders') {
+          const next = readStorage<Order[] | null>(STORAGE_KEYS.ORDERS, null);
+          if (Array.isArray(next)) setOrders(next);
+        }
+        if (type === 'coupons') {
+          const next = readStorage<Coupon[] | null>(STORAGE_KEYS.COUPONS, null);
+          if (Array.isArray(next)) setCoupons(next);
+        }
+        if (type === 'settings') {
+          const next = readStorage<StoreSettings | null>(STORAGE_KEYS.SETTINGS, null);
+          if (next) setSettings({ ...DEFAULT_SETTINGS, ...next });
+        }
+        if (type === 'smsLogs') {
+          const next = readStorage<SmsLog[] | null>(STORAGE_KEYS.SMS_LOGS, null);
+          if (Array.isArray(next)) setSmsLogs(next);
+        }
         if (type === 'adminSecurity') {
           const sec = readStorage<AdminSecurityRecord | null>(STORAGE_KEYS.ADMIN_SEC, null);
-          if (sec) setAdminSecurity(sec);
+          if (sec && sec.passwordHash && sec.salt) setAdminSecurity(sec);
         }
       };
     }
@@ -350,36 +381,47 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (!authReady) return;
 
     const unsubProducts = onSnapshot(
-      query(collection(db, 'products'), limit(100)),
+      query(collection(db, 'products'), limit(150)),
       (snap) => {
-        if (!snap.empty) {
-          const items = snap.docs.map((d) => d.data() as Product);
-          setProducts(items);
-          setCloudConnected(true);
+        setCloudConnected(true);
+        if (!snap.empty || !snap.metadata.fromCache) {
+          const cloudItems = snap.docs.map((d) => d.data() as Product);
+          // Only overwrite initial local catalog with an empty server snapshot if already seeded
+          if (cloudItems.length > 0 || localStorage.getItem('arostoo_cloud_seeded_v2') === 'true') {
+            cloudItems.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+            setProducts(cloudItems);
+            writeStorage(STORAGE_KEYS.PRODUCTS, cloudItems);
+          }
         }
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'products')
     );
 
     const unsubCategories = onSnapshot(
-      query(collection(db, 'categories'), limit(50)),
+      query(collection(db, 'categories'), limit(80)),
       (snap) => {
-        if (!snap.empty) {
-          const items = snap.docs
+        if (!snap.empty || !snap.metadata.fromCache) {
+          const cloudItems = snap.docs
             .map((d) => d.data() as Category)
             .sort((a, b) => a.order - b.order);
-          setCategories(items);
+          if (cloudItems.length > 0 || localStorage.getItem('arostoo_cloud_seeded_v2') === 'true') {
+            setCategories(cloudItems);
+            writeStorage(STORAGE_KEYS.CATEGORIES, cloudItems);
+          }
         }
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'categories')
     );
 
     const unsubCoupons = onSnapshot(
-      query(collection(db, 'coupons'), limit(50)),
+      query(collection(db, 'coupons'), limit(80)),
       (snap) => {
-        if (!snap.empty) {
-          const items = snap.docs.map((d) => d.data() as Coupon);
-          setCoupons(items);
+        if (!snap.empty || !snap.metadata.fromCache) {
+          const cloudItems = snap.docs.map((d) => d.data() as Coupon);
+          if (cloudItems.length > 0 || localStorage.getItem('arostoo_cloud_seeded_v2') === 'true') {
+            setCoupons(cloudItems);
+            writeStorage(STORAGE_KEYS.COUPONS, cloudItems);
+          }
         }
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'coupons')
@@ -389,7 +431,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       doc(db, 'storeSettings', 'main'),
       (snap) => {
         if (snap.exists()) {
-          setSettings((prev) => ({ ...prev, ...(snap.data() as Partial<StoreSettings>) }));
+          const merged = { ...DEFAULT_SETTINGS, ...(snap.data() as Partial<StoreSettings>) };
+          setSettings(merged);
+          writeStorage(STORAGE_KEYS.SETTINGS, merged);
         }
       },
       (err) => handleFirestoreError(err, OperationType.GET, 'storeSettings/main')
@@ -403,12 +447,98 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
   }, [authReady]);
 
-  // Scoped Orders & Admin listeners (only when authorized in Firebase Auth)
+  // One-time cloud seed when owner connects Google Admin for the first time
+  useEffect(() => {
+    if (!authReady || !isCloudAdmin || cloudSeedCheckedRef.current) return;
+    cloudSeedCheckedRef.current = true;
+
+    const ensureCloudSeeded = async () => {
+      try {
+        const seedSnap = await getDoc(doc(db, 'adminSecurity', 'seedState'));
+        if (seedSnap.exists() && seedSnap.data()?.seeded === true) {
+          localStorage.setItem('arostoo_cloud_seeded_v2', 'true');
+          return;
+        }
+
+        const [prodSnap, catSnap, cpnSnap, settingsSnap, secSnap] = await Promise.all([
+          getDocs(query(collection(db, 'products'), limit(1))),
+          getDocs(query(collection(db, 'categories'), limit(1))),
+          getDocs(query(collection(db, 'coupons'), limit(1))),
+          getDoc(doc(db, 'storeSettings', 'main')),
+          getDoc(doc(db, 'adminSecurity', 'config')),
+        ]);
+
+        const tasks: Array<Promise<unknown>> = [];
+
+        if (prodSnap.empty) {
+          const localProds = readStorage<Product[]>(STORAGE_KEYS.PRODUCTS, INITIAL_PRODUCTS);
+          localProds.forEach((p) => {
+            tasks.push(
+              setDoc(
+                doc(db, 'products', p.id),
+                stripUndefined(p as unknown as Record<string, unknown>)
+              )
+            );
+          });
+        }
+        if (catSnap.empty) {
+          const localCats = readStorage<Category[]>(STORAGE_KEYS.CATEGORIES, INITIAL_CATEGORIES);
+          localCats.forEach((c) => {
+            tasks.push(
+              setDoc(
+                doc(db, 'categories', c.id),
+                stripUndefined(c as unknown as Record<string, unknown>)
+              )
+            );
+          });
+        }
+        if (cpnSnap.empty) {
+          const localCpns = readStorage<Coupon[]>(STORAGE_KEYS.COUPONS, INITIAL_COUPONS);
+          localCpns.forEach((c) => {
+            tasks.push(
+              setDoc(
+                doc(db, 'coupons', c.id),
+                stripUndefined(c as unknown as Record<string, unknown>)
+              )
+            );
+          });
+        }
+        if (!settingsSnap.exists()) {
+          const localSet = readStorage<StoreSettings>(STORAGE_KEYS.SETTINGS, DEFAULT_SETTINGS);
+          tasks.push(
+            setDoc(
+              doc(db, 'storeSettings', 'main'),
+              stripUndefined({ ...DEFAULT_SETTINGS, ...localSet } as unknown as Record<string, unknown>)
+            )
+          );
+        }
+        if (!secSnap.exists()) {
+          tasks.push(setDoc(doc(db, 'adminSecurity', 'config'), DEFAULT_ADMIN_SECURITY));
+        }
+
+        await Promise.all(tasks);
+        await setDoc(doc(db, 'adminSecurity', 'seedState'), {
+          seeded: true,
+          seededAt: new Date().toISOString(),
+        });
+        localStorage.setItem('arostoo_cloud_seeded_v2', 'true');
+        showToast('Cloud Firestore connected & live sync active!', 'success');
+      } catch (err) {
+        cloudSeedCheckedRef.current = false;
+        handleFirestoreError(err, OperationType.WRITE, 'adminSecurity/seedState');
+      }
+    };
+
+    void ensureCloudSeeded();
+  }, [authReady, isCloudAdmin, showToast]);
+
+  // Scoped Orders & Admin listeners (real-time authoritative replace for Cloud Admin)
   useEffect(() => {
     if (!authReady || !firebaseUser) return;
+    ordersInitializedRef.current = false;
 
     const ordersQuery = isCloudAdmin
-      ? query(collection(db, 'orders'), limit(150))
+      ? query(collection(db, 'orders'), limit(200))
       : query(
           collection(db, 'orders'),
           where('userId', '==', firebaseUser.uid),
@@ -418,16 +548,31 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const unsubOrders = onSnapshot(
       ordersQuery,
       (snap) => {
-        const cloudOrders = snap.docs.map((d) => d.data() as Order);
-        if (cloudOrders.length > 0) {
-          setOrders((prev) => {
-            const map = new Map<string, Order>();
-            prev.forEach((o) => map.set(o.id, o));
-            cloudOrders.forEach((o) => map.set(o.id, o));
-            return Array.from(map.values()).sort(
-              (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-            );
-          });
+        const cloudOrders = snap.docs
+          .map((d) => d.data() as Order)
+          .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+        if (isCloudAdmin) {
+          // Detect brand-new live orders arriving after initial sync
+          if (ordersInitializedRef.current) {
+            const newlyArrived = cloudOrders.filter((o) => !knownOrderIdsRef.current.has(o.id));
+            if (newlyArrived.length > 0) {
+              const latest = newlyArrived[0];
+              showToast(
+                `New Order! ${latest.orderNumber} — ${latest.customerName} (৳${latest.total.toLocaleString('en-US')})`,
+                'success'
+              );
+            }
+          }
+          knownOrderIdsRef.current = new Set(cloudOrders.map((o) => o.id));
+          ordersInitializedRef.current = true;
+          // Authoritative replace: deletions and updates reflect immediately across all devices
+          if (!snap.metadata.fromCache || cloudOrders.length > 0) {
+            setOrders(cloudOrders);
+            writeStorage(STORAGE_KEYS.ORDERS, cloudOrders);
+          }
+        } else if (cloudOrders.length > 0) {
+          setOrders(cloudOrders);
         }
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'orders')
@@ -440,11 +585,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       unsubSms = onSnapshot(
         query(collection(db, 'smsLogs'), limit(100)),
         (snap) => {
-          if (!snap.empty) {
-            const logs = snap.docs
-              .map((d) => d.data() as SmsLog)
-              .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+          const logs = snap.docs
+            .map((d) => d.data() as SmsLog)
+            .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+          if (!snap.metadata.fromCache || logs.length > 0) {
             setSmsLogs(logs);
+            writeStorage(STORAGE_KEYS.SMS_LOGS, logs);
           }
         },
         (err) => handleFirestoreError(err, OperationType.LIST, 'smsLogs')
@@ -457,6 +603,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             const rec = snap.data() as AdminSecurityRecord;
             if (rec.passwordHash && rec.salt) {
               setAdminSecurity(rec);
+              writeStorage(STORAGE_KEYS.ADMIN_SEC, rec);
             }
           }
         },
@@ -469,7 +616,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       unsubSms();
       unsubSec();
     };
-  }, [authReady, firebaseUser, isCloudAdmin]);
+  }, [authReady, firebaseUser, isCloudAdmin, showToast]);
 
   // Cart actions
   const addToCart = useCallback(
@@ -600,7 +747,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         status: settings.smsEnabled ? 'simulated' : 'failed',
         createdAt: new Date().toISOString(),
       };
-      setSmsLogs((prev) => [log, ...prev]);
+      const nextLogs = [log, ...smsLogs];
+      setSmsLogs(nextLogs);
+      writeStorage(STORAGE_KEYS.SMS_LOGS, nextLogs);
       broadcastSync('smsLogs');
       if (isCloudAdmin) {
         try {
@@ -611,7 +760,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
       return log;
     },
-    [broadcastSync, isCloudAdmin, settings.smsEnabled]
+    [broadcastSync, isCloudAdmin, settings.smsEnabled, smsLogs]
   );
 
   // Place Order (syncs Order + non-PII OrderTracking doc + decrements stock + SMS log)
@@ -652,7 +801,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       );
       const total = discountedSubtotal + deliveryCharge;
       const now = new Date().toISOString();
-      const orderNum = `ARM-${Math.floor(1050 + Math.random() * 8900)}`;
+      // 6-digit order number to prevent Firestore document ID collisions
+      const orderNum = `ARM-${Math.floor(100000 + Math.random() * 900000)}`;
 
       const order: Order = {
         id: orderNum,
@@ -689,16 +839,21 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         updatedAt: now,
       };
 
-      // Update local state + BroadcastChannel immediately
-      setOrders((prev) => [order, ...prev]);
-      setProducts((prev) =>
-        prev.map((prod) => {
-          const ordered = resolvedItems.find((i) => i.productId === prod.id);
-          if (!ordered) return prod;
-          return { ...prod, stock: Math.max(0, prod.stock - ordered.quantity) };
-        })
-      );
-      if (!input.directItem) setCart([]);
+      // Update local state + localStorage synchronously + BroadcastChannel immediately
+      const nextOrders = [order, ...orders];
+      const nextProducts = products.map((prod) => {
+        const ordered = resolvedItems.find((i) => i.productId === prod.id);
+        if (!ordered) return prod;
+        return { ...prod, stock: Math.max(0, prod.stock - ordered.quantity) };
+      });
+      setOrders(nextOrders);
+      writeStorage(STORAGE_KEYS.ORDERS, nextOrders);
+      setProducts(nextProducts);
+      writeStorage(STORAGE_KEYS.PRODUCTS, nextProducts);
+      if (!input.directItem) {
+        setCart([]);
+        writeStorage(STORAGE_KEYS.CART, []);
+      }
       broadcastSync('orders');
       broadcastSync('products');
 
@@ -712,7 +867,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         status: settings.smsEnabled ? 'simulated' : 'failed',
         createdAt: now,
       };
-      setSmsLogs((prev) => [smsLog, ...prev]);
+      const nextSms = [smsLog, ...smsLogs];
+      setSmsLogs(nextSms);
+      writeStorage(STORAGE_KEYS.SMS_LOGS, nextSms);
       broadcastSync('smsLogs');
 
       // Persist to Firestore (public create allowed for Pending orders & non-PII tracking)
@@ -733,7 +890,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       showToast(`Order ${order.orderNumber} placed successfully!`, 'success');
       return order;
     },
-    [broadcastSync, cart, firebaseUser, products, settings, showToast, validateCoupon]
+    [broadcastSync, cart, firebaseUser, orders, products, settings, showToast, smsLogs, validateCoupon]
   );
 
   const lookupOrderTracking = useCallback(
@@ -914,9 +1071,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         createdAt: existing?.createdAt || new Date().toISOString(),
       };
 
-      setProducts((prev) =>
-        isEdit ? prev.map((p) => (p.id === id ? product : p)) : [product, ...prev]
-      );
+      const nextProducts = isEdit
+        ? products.map((p) => (p.id === id ? product : p))
+        : [product, ...products];
+      setProducts(nextProducts);
+      writeStorage(STORAGE_KEYS.PRODUCTS, nextProducts);
       broadcastSync('products');
 
       if (isCloudAdmin) {
@@ -925,12 +1084,20 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             doc(db, 'products', product.id),
             stripUndefined(product as unknown as Record<string, unknown>)
           );
+          showToast(
+            isEdit ? 'Product updated live on website!' : 'Product published live to website!',
+            'success'
+          );
         } catch (err) {
           handleFirestoreError(err, OperationType.WRITE, `products/${product.id}`);
+          showToast('Cloud save failed — check connection.', 'error');
         }
+      } else {
+        showToast(
+          'Saved on this device only. Connect Google Cloud Sync to update live website!',
+          'info'
+        );
       }
-
-      showToast(isEdit ? 'Product updated.' : 'Product published to storefront.', 'success');
       return product;
     },
     [broadcastSync, isCloudAdmin, products, showToast]
@@ -938,47 +1105,56 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const deleteProduct = useCallback(
     async (productId: string) => {
-      setProducts((prev) => prev.filter((p) => p.id !== productId));
-      setCart((prev) => prev.filter((i) => i.productId !== productId));
-      setWishlist((prev) => prev.filter((id) => id !== productId));
+      const nextProducts = products.filter((p) => p.id !== productId);
+      const nextCart = cart.filter((i) => i.productId !== productId);
+      const nextWishlist = wishlist.filter((id) => id !== productId);
+      setProducts(nextProducts);
+      setCart(nextCart);
+      setWishlist(nextWishlist);
+      writeStorage(STORAGE_KEYS.PRODUCTS, nextProducts);
+      writeStorage(STORAGE_KEYS.CART, nextCart);
+      writeStorage(STORAGE_KEYS.WISHLIST, nextWishlist);
       broadcastSync('products');
 
       if (isCloudAdmin) {
         try {
           await deleteDoc(doc(db, 'products', productId));
+          showToast('Product deleted live from website.', 'info');
         } catch (err) {
           handleFirestoreError(err, OperationType.DELETE, `products/${productId}`);
+          showToast('Could not delete from cloud.', 'error');
         }
+      } else {
+        showToast('Removed locally. Connect Google Cloud Sync to delete live!', 'info');
       }
-      showToast('Product deleted.', 'info');
     },
-    [broadcastSync, isCloudAdmin, showToast]
+    [broadcastSync, cart, isCloudAdmin, products, showToast, wishlist]
   );
 
   const quickRestockProduct = useCallback(
     async (productId: string, amount = 15) => {
-      let updatedProd: Product | undefined;
-      setProducts((prev) =>
-        prev.map((p) => {
-          if (p.id !== productId) return p;
-          updatedProd = { ...p, stock: p.stock + amount };
-          return updatedProd;
-        })
-      );
+      const target = products.find((p) => p.id === productId);
+      if (!target) return;
+      const updatedProd: Product = { ...target, stock: target.stock + amount };
+      const nextProducts = products.map((p) => (p.id === productId ? updatedProd : p));
+      setProducts(nextProducts);
+      writeStorage(STORAGE_KEYS.PRODUCTS, nextProducts);
       broadcastSync('products');
-      if (isCloudAdmin && updatedProd) {
+      if (isCloudAdmin) {
         try {
           await setDoc(
             doc(db, 'products', productId),
             stripUndefined(updatedProd as unknown as Record<string, unknown>)
           );
+          showToast(`Stock increased by +${amount} live!`, 'success');
         } catch (err) {
           handleFirestoreError(err, OperationType.UPDATE, `products/${productId}`);
         }
+      } else {
+        showToast(`Stock increased locally (+${amount}). Connect Cloud Sync to publish.`, 'info');
       }
-      showToast(`Stock increased by +${amount}.`, 'success');
     },
-    [broadcastSync, isCloudAdmin, showToast]
+    [broadcastSync, isCloudAdmin, products, showToast]
   );
 
   // Admin CRUD: Categories
@@ -995,10 +1171,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         slug,
         order: input.order ?? categories.length + 1,
       };
-      setCategories((prev) => {
-        const next = isEdit ? prev.map((c) => (c.id === id ? category : c)) : [...prev, category];
-        return [...next].sort((a, b) => a.order - b.order);
-      });
+      const nextCategories = (
+        isEdit ? categories.map((c) => (c.id === id ? category : c)) : [...categories, category]
+      ).sort((a, b) => a.order - b.order);
+      setCategories(nextCategories);
+      writeStorage(STORAGE_KEYS.CATEGORIES, nextCategories);
       broadcastSync('categories');
 
       if (isCloudAdmin) {
@@ -1007,30 +1184,38 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             doc(db, 'categories', category.id),
             stripUndefined(category as unknown as Record<string, unknown>)
           );
+          showToast(isEdit ? 'Category updated live!' : 'Category added live!', 'success');
         } catch (err) {
           handleFirestoreError(err, OperationType.WRITE, `categories/${category.id}`);
+          showToast('Cloud save failed for category.', 'error');
         }
+      } else {
+        showToast('Saved locally. Connect Google Cloud Sync to update website live!', 'info');
       }
-      showToast(isEdit ? 'Category updated.' : 'Category created.', 'success');
       return category;
     },
-    [broadcastSync, categories.length, isCloudAdmin, showToast]
+    [broadcastSync, categories, isCloudAdmin, showToast]
   );
 
   const deleteCategory = useCallback(
     async (categoryId: string) => {
-      setCategories((prev) => prev.filter((c) => c.id !== categoryId));
+      const nextCategories = categories.filter((c) => c.id !== categoryId);
+      setCategories(nextCategories);
+      writeStorage(STORAGE_KEYS.CATEGORIES, nextCategories);
       broadcastSync('categories');
       if (isCloudAdmin) {
         try {
           await deleteDoc(doc(db, 'categories', categoryId));
+          showToast('Category removed live from website.', 'info');
         } catch (err) {
           handleFirestoreError(err, OperationType.DELETE, `categories/${categoryId}`);
+          showToast('Cloud delete failed for category.', 'error');
         }
+      } else {
+        showToast('Removed locally. Connect Google Cloud Sync to delete live!', 'info');
       }
-      showToast('Category removed.', 'info');
     },
-    [broadcastSync, isCloudAdmin, showToast]
+    [broadcastSync, categories, isCloudAdmin, showToast]
   );
 
   const reorderCategory = useCallback(
@@ -1044,13 +1229,18 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       sorted[swapIdx] = temp;
       const reindexed = sorted.map((c, i) => ({ ...c, order: i + 1 }));
       setCategories(reindexed);
+      writeStorage(STORAGE_KEYS.CATEGORIES, reindexed);
       broadcastSync('categories');
       if (isCloudAdmin) {
         try {
-          await Promise.all([
-            setDoc(doc(db, 'categories', reindexed[idx].id), stripUndefined(reindexed[idx] as unknown as Record<string, unknown>)),
-            setDoc(doc(db, 'categories', reindexed[swapIdx].id), stripUndefined(reindexed[swapIdx] as unknown as Record<string, unknown>)),
-          ]);
+          await Promise.all(
+            reindexed.map((cat) =>
+              setDoc(
+                doc(db, 'categories', cat.id),
+                stripUndefined(cat as unknown as Record<string, unknown>)
+              )
+            )
+          );
         } catch (err) {
           handleFirestoreError(err, OperationType.UPDATE, 'categories');
         }
@@ -1062,18 +1252,16 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // Admin CRUD: Orders
   const updateOrderStatus = useCallback(
     async (orderId: string, status: OrderStatus) => {
+      const target = orders.find((o) => o.id === orderId);
+      if (!target) return;
       const now = new Date().toISOString();
-      let updatedOrder: Order | undefined;
-      setOrders((prev) =>
-        prev.map((o) => {
-          if (o.id !== orderId) return o;
-          updatedOrder = { ...o, status, updatedAt: now };
-          return updatedOrder;
-        })
-      );
+      const updatedOrder: Order = { ...target, status, updatedAt: now };
+      const nextOrders = orders.map((o) => (o.id === orderId ? updatedOrder : o));
+      setOrders(nextOrders);
+      writeStorage(STORAGE_KEYS.ORDERS, nextOrders);
       broadcastSync('orders');
 
-      if (isCloudAdmin && updatedOrder) {
+      if (isCloudAdmin) {
         try {
           await setDoc(
             doc(db, 'orders', orderId),
@@ -1091,35 +1279,38 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             updatedAt: now,
           };
           await setDoc(doc(db, 'orderTracking', updatedOrder.orderNumber), tracking);
+          showToast(`Order ${orderId} updated to ${status} live!`, 'success');
         } catch (err) {
           handleFirestoreError(err, OperationType.UPDATE, `orders/${orderId}`);
         }
+      } else {
+        showToast(`Order ${orderId} updated locally. Connect Cloud Sync to update live.`, 'info');
       }
-      showToast(`Order ${orderId} updated to ${status}.`, 'success');
     },
-    [broadcastSync, isCloudAdmin, showToast]
+    [broadcastSync, isCloudAdmin, orders, showToast]
   );
 
   const assignOrderCourier = useCallback(
     async (orderId: string, courier: CourierPartner, trackingId: string) => {
+      const target = orders.find((o) => o.id === orderId);
+      if (!target) return;
       const now = new Date().toISOString();
-      let updatedOrder: Order | undefined;
-      setOrders((prev) =>
-        prev.map((o) => {
-          if (o.id !== orderId) return o;
-          updatedOrder = {
-            ...o,
-            courier,
-            trackingId: trackingId.trim(),
-            status: o.status === 'Pending' || o.status === 'Confirmed' ? 'Shipped' : o.status,
-            updatedAt: now,
-          };
-          return updatedOrder;
-        })
-      );
+      const updatedOrder: Order = {
+        ...target,
+        courier,
+        trackingId: trackingId.trim(),
+        status:
+          target.status === 'Pending' || target.status === 'Confirmed'
+            ? 'Shipped'
+            : target.status,
+        updatedAt: now,
+      };
+      const nextOrders = orders.map((o) => (o.id === orderId ? updatedOrder : o));
+      setOrders(nextOrders);
+      writeStorage(STORAGE_KEYS.ORDERS, nextOrders);
       broadcastSync('orders');
 
-      if (isCloudAdmin && updatedOrder) {
+      if (isCloudAdmin) {
         try {
           await setDoc(
             doc(db, 'orders', orderId),
@@ -1137,19 +1328,24 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             updatedAt: now,
           };
           await setDoc(doc(db, 'orderTracking', updatedOrder.orderNumber), tracking);
+          showToast(`Courier ${courier} assigned live to ${orderId}!`, 'success');
         } catch (err) {
           handleFirestoreError(err, OperationType.UPDATE, `orders/${orderId}`);
         }
+      } else {
+        showToast(`Courier assigned locally. Connect Cloud Sync to update live.`, 'info');
       }
-      showToast(`Courier ${courier} assigned to ${orderId}.`, 'success');
     },
-    [broadcastSync, isCloudAdmin, showToast]
+    [broadcastSync, isCloudAdmin, orders, showToast]
   );
 
   const deleteOrder = useCallback(
     async (orderId: string) => {
       const target = orders.find((o) => o.id === orderId);
-      setOrders((prev) => prev.filter((o) => o.id !== orderId));
+      const nextOrders = orders.filter((o) => o.id !== orderId);
+      setOrders(nextOrders);
+      writeStorage(STORAGE_KEYS.ORDERS, nextOrders);
+      knownOrderIdsRef.current.delete(orderId);
       broadcastSync('orders');
       if (isCloudAdmin) {
         try {
@@ -1157,28 +1353,33 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           if (target) {
             await deleteDoc(doc(db, 'orderTracking', target.orderNumber));
           }
+          showToast(`Order ${orderId} deleted live.`, 'info');
         } catch (err) {
           handleFirestoreError(err, OperationType.DELETE, `orders/${orderId}`);
         }
+      } else {
+        showToast(`Order ${orderId} deleted locally. Connect Cloud Sync to delete live.`, 'info');
       }
-      showToast(`Order ${orderId} deleted.`, 'info');
     },
     [broadcastSync, isCloudAdmin, orders, showToast]
   );
 
   const syncOrdersNow = useCallback(async () => {
     if (!isCloudAdmin) {
-      setOrders(readStorage(STORAGE_KEYS.ORDERS, INITIAL_ORDERS));
-      showToast('Orders refreshed from local cache. Sign in with Google Admin for cloud sync.', 'info');
+      const localOrders = readStorage<Order[] | null>(STORAGE_KEYS.ORDERS, null);
+      if (Array.isArray(localOrders)) setOrders(localOrders);
+      showToast('Showing local orders. Connect Google Cloud Sync for live orders!', 'info');
       return;
     }
     try {
-      const snap = await getDocs(query(collection(db, 'orders'), limit(150)));
+      const snap = await getDocs(query(collection(db, 'orders'), limit(200)));
       const cloudOrders = snap.docs
         .map((d) => d.data() as Order)
         .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-      if (cloudOrders.length > 0) setOrders(cloudOrders);
-      showToast('Orders synced from Cloud Firestore.', 'success');
+      knownOrderIdsRef.current = new Set(cloudOrders.map((o) => o.id));
+      setOrders(cloudOrders);
+      writeStorage(STORAGE_KEYS.ORDERS, cloudOrders);
+      showToast(`Synced ${cloudOrders.length} orders live from Cloud Firestore.`, 'success');
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, 'orders');
       showToast('Cloud sync failed. Showing cached orders.', 'error');
@@ -1197,9 +1398,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         code: input.code.trim().toUpperCase(),
         createdAt: existing?.createdAt || new Date().toISOString(),
       };
-      setCoupons((prev) =>
-        isEdit ? prev.map((c) => (c.id === id ? coupon : c)) : [coupon, ...prev]
-      );
+      const nextCoupons = isEdit
+        ? coupons.map((c) => (c.id === id ? coupon : c))
+        : [coupon, ...coupons];
+      setCoupons(nextCoupons);
+      writeStorage(STORAGE_KEYS.COUPONS, nextCoupons);
       broadcastSync('coupons');
 
       if (isCloudAdmin) {
@@ -1208,11 +1411,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             doc(db, 'coupons', coupon.id),
             stripUndefined(coupon as unknown as Record<string, unknown>)
           );
+          showToast(isEdit ? 'Coupon updated live!' : 'Coupon created live!', 'success');
         } catch (err) {
           handleFirestoreError(err, OperationType.WRITE, `coupons/${coupon.id}`);
         }
+      } else {
+        showToast('Coupon saved locally. Connect Google Cloud Sync to activate live.', 'info');
       }
-      showToast(isEdit ? 'Coupon updated.' : 'Coupon created.', 'success');
       return coupon;
     },
     [broadcastSync, coupons, isCloudAdmin, showToast]
@@ -1220,32 +1425,34 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const deleteCoupon = useCallback(
     async (couponId: string) => {
-      setCoupons((prev) => prev.filter((c) => c.id !== couponId));
+      const nextCoupons = coupons.filter((c) => c.id !== couponId);
+      setCoupons(nextCoupons);
+      writeStorage(STORAGE_KEYS.COUPONS, nextCoupons);
       broadcastSync('coupons');
       if (isCloudAdmin) {
         try {
           await deleteDoc(doc(db, 'coupons', couponId));
+          showToast('Coupon deleted live.', 'info');
         } catch (err) {
           handleFirestoreError(err, OperationType.DELETE, `coupons/${couponId}`);
         }
+      } else {
+        showToast('Coupon removed locally. Connect Cloud Sync to update live.', 'info');
       }
-      showToast('Coupon deleted.', 'info');
     },
-    [broadcastSync, isCloudAdmin, showToast]
+    [broadcastSync, coupons, isCloudAdmin, showToast]
   );
 
   const toggleCouponActive = useCallback(
     async (couponId: string) => {
-      let updated: Coupon | undefined;
-      setCoupons((prev) =>
-        prev.map((c) => {
-          if (c.id !== couponId) return c;
-          updated = { ...c, active: !c.active };
-          return updated;
-        })
-      );
+      const target = coupons.find((c) => c.id === couponId);
+      if (!target) return;
+      const updated: Coupon = { ...target, active: !target.active };
+      const nextCoupons = coupons.map((c) => (c.id === couponId ? updated : c));
+      setCoupons(nextCoupons);
+      writeStorage(STORAGE_KEYS.COUPONS, nextCoupons);
       broadcastSync('coupons');
-      if (isCloudAdmin && updated) {
+      if (isCloudAdmin) {
         try {
           await setDoc(
             doc(db, 'coupons', couponId),
@@ -1256,7 +1463,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       }
     },
-    [broadcastSync, isCloudAdmin]
+    [broadcastSync, coupons, isCloudAdmin]
   );
 
   // Admin Settings
@@ -1268,6 +1475,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         updatedAt: new Date().toISOString(),
       };
       setSettings(merged);
+      writeStorage(STORAGE_KEYS.SETTINGS, merged);
       broadcastSync('settings');
       if (isCloudAdmin) {
         try {
@@ -1275,14 +1483,67 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             doc(db, 'storeSettings', 'main'),
             stripUndefined(merged as unknown as Record<string, unknown>)
           );
+          showToast('Store settings saved live!', 'success');
         } catch (err) {
           handleFirestoreError(err, OperationType.WRITE, 'storeSettings/main');
         }
+      } else {
+        showToast('Settings saved locally. Connect Google Cloud Sync to publish live.', 'info');
       }
-      showToast('Store settings saved.', 'success');
     },
     [broadcastSync, isCloudAdmin, settings, showToast]
   );
+
+  // Push local edits up to Firestore manually
+  const syncLocalToCloud = useCallback(async () => {
+    if (!isCloudAdmin) {
+      showToast('Please connect Google Cloud Sync first.', 'error');
+      return;
+    }
+    try {
+      const tasks: Array<Promise<unknown>> = [];
+      products.forEach((p) => {
+        tasks.push(
+          setDoc(
+            doc(db, 'products', p.id),
+            stripUndefined(p as unknown as Record<string, unknown>)
+          )
+        );
+      });
+      categories.forEach((c) => {
+        tasks.push(
+          setDoc(
+            doc(db, 'categories', c.id),
+            stripUndefined(c as unknown as Record<string, unknown>)
+          )
+        );
+      });
+      coupons.forEach((c) => {
+        tasks.push(
+          setDoc(
+            doc(db, 'coupons', c.id),
+            stripUndefined(c as unknown as Record<string, unknown>)
+          )
+        );
+      });
+      tasks.push(
+        setDoc(
+          doc(db, 'storeSettings', 'main'),
+          stripUndefined(settings as unknown as Record<string, unknown>)
+        )
+      );
+      await Promise.all(tasks);
+      await setDoc(doc(db, 'adminSecurity', 'seedState'), {
+        seeded: true,
+        seededAt: new Date().toISOString(),
+      });
+      localStorage.setItem('arostoo_cloud_seeded_v2', 'true');
+      showToast('All local changes synced live to Cloud Firestore!', 'success');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'syncLocalToCloud');
+      showToast('Cloud sync failed. Check permissions.', 'error');
+    }
+  }, [categories, coupons, isCloudAdmin, products, settings, showToast]);
 
   // JSON Backup Export & Import
   const exportBackupJson = useCallback(() => {
@@ -1306,27 +1567,70 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (!parsed || typeof parsed !== 'object') {
           return { ok: false, error: 'Invalid backup file format.' };
         }
-        if (Array.isArray(parsed.products)) setProducts(parsed.products);
-        if (Array.isArray(parsed.categories)) setCategories(parsed.categories);
-        if (Array.isArray(parsed.orders)) setOrders(parsed.orders);
-        if (Array.isArray(parsed.coupons)) setCoupons(parsed.coupons);
-        if (parsed.settings && typeof parsed.settings === 'object') {
-          setSettings({ ...DEFAULT_SETTINGS, ...parsed.settings });
+        const tasks: Array<Promise<unknown>> = [];
+        if (Array.isArray(parsed.products)) {
+          setProducts(parsed.products);
+          writeStorage(STORAGE_KEYS.PRODUCTS, parsed.products);
+          if (isCloudAdmin) {
+            parsed.products.forEach((p) => {
+              tasks.push(setDoc(doc(db, 'products', p.id), stripUndefined(p as unknown as Record<string, unknown>)));
+            });
+          }
         }
-        if (Array.isArray(parsed.smsLogs)) setSmsLogs(parsed.smsLogs);
+        if (Array.isArray(parsed.categories)) {
+          const sorted = [...parsed.categories].sort((a, b) => a.order - b.order);
+          setCategories(sorted);
+          writeStorage(STORAGE_KEYS.CATEGORIES, sorted);
+          if (isCloudAdmin) {
+            sorted.forEach((c) => {
+              tasks.push(setDoc(doc(db, 'categories', c.id), stripUndefined(c as unknown as Record<string, unknown>)));
+            });
+          }
+        }
+        if (Array.isArray(parsed.orders)) {
+          setOrders(parsed.orders);
+          writeStorage(STORAGE_KEYS.ORDERS, parsed.orders);
+        }
+        if (Array.isArray(parsed.coupons)) {
+          setCoupons(parsed.coupons);
+          writeStorage(STORAGE_KEYS.COUPONS, parsed.coupons);
+          if (isCloudAdmin) {
+            parsed.coupons.forEach((c) => {
+              tasks.push(setDoc(doc(db, 'coupons', c.id), stripUndefined(c as unknown as Record<string, unknown>)));
+            });
+          }
+        }
+        if (parsed.settings && typeof parsed.settings === 'object') {
+          const merged = { ...DEFAULT_SETTINGS, ...parsed.settings };
+          setSettings(merged);
+          writeStorage(STORAGE_KEYS.SETTINGS, merged);
+          if (isCloudAdmin) {
+            tasks.push(setDoc(doc(db, 'storeSettings', 'main'), stripUndefined(merged as unknown as Record<string, unknown>)));
+          }
+        }
+        if (Array.isArray(parsed.smsLogs)) {
+          setSmsLogs(parsed.smsLogs);
+          writeStorage(STORAGE_KEYS.SMS_LOGS, parsed.smsLogs);
+        }
+        if (tasks.length > 0) {
+          await Promise.all(tasks);
+        }
         broadcastSync('products');
         broadcastSync('categories');
         broadcastSync('orders');
         broadcastSync('coupons');
         broadcastSync('settings');
         broadcastSync('smsLogs');
-        showToast('Backup restored successfully.', 'success');
+        showToast(
+          isCloudAdmin ? 'Backup restored & synced live to Cloud!' : 'Backup restored locally.',
+          'success'
+        );
         return { ok: true };
       } catch {
         return { ok: false, error: 'Could not parse JSON backup file.' };
       }
     },
-    [broadcastSync, showToast]
+    [broadcastSync, isCloudAdmin, showToast]
   );
 
   const value: StoreContextValue = {
@@ -1347,7 +1651,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     firebaseUser,
     customerProfile,
     isAdminSessionUnlocked,
-    hasAdminPasswordConfigured: Boolean(adminSecurity),
+    hasAdminPasswordConfigured: true,
     showToast,
     dismissToast,
     addToCart,
@@ -1383,6 +1687,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     sendSmsNotification,
     exportBackupJson,
     importBackupJson,
+    syncLocalToCloud,
   };
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;
